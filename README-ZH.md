@@ -32,7 +32,7 @@ void main() => runApp(
 ## 链接和相对路径
 
 - 用 `onTapLink` 打开外部链接。
-- 文内链接会跳到对应标题。如果标题位于折叠区内，先展开该区域。
+- 文内链接会跳到对应标题，并自动展开所在的折叠区。
 - 将原文的 URL 传给 `baseUri` 即可解析相对链接和图片。
 
 ```dart
@@ -57,5 +57,7 @@ Widget guide(MarkdownLinkCallback openLink) => Markdown(
 | 调整段落间距 | `style: MarkdownStyle(blockSpacing: 8)` |
 | 关闭文本选择 | `selectable: false` |
 | 自定义图片 | `imageBuilder` 控制图片的显示方式，`onTapImage` 可替换默认的缩放预览。 |
-| 生成目录 | 在 `onDocument` 中读取 `document.headings`，每项包含标题文字、级别和 ID。 |
+| 生成目录 | 在 `onDocument` 中读取 `document.headings`，用传给 `controller` 的 `MarkdownController` 调用 `scrollToAnchor(heading.id)`。 |
+| 显示长篇只读正文 | 在高度受限的页面设置 `scrollable: true, selectable: false`，滚动时按需构建内容。 |
+| 实时预览 | `previewDebounce: Duration(milliseconds: 150)` 合并连续输入，等待时保留上一版正文。 |
 | 嵌入播放器或附件 | 在正文中插入 `<div data-media-id="audio-001"></div>`，用 `mediaBuilder` 按 ID 返回用户可访问的媒体组件。 |

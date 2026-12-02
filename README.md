@@ -32,7 +32,7 @@ Inside a `ListView` or `SingleChildScrollView`, use `Markdown(data: source)` to 
 ## Links and relative paths
 
 - Use `onTapLink` to open external links.
-- Heading links scroll to their targets. If a heading is inside a collapsed section, expand the section first.
+- Heading links scroll to their targets and expand any enclosing details.
 - Set `baseUri` to the source document’s URL to resolve relative links and images.
 
 ```dart
@@ -57,5 +57,7 @@ Widget guide(MarkdownLinkCallback openLink) => Markdown(
 | Adjust paragraph spacing | `style: MarkdownStyle(blockSpacing: 8)` |
 | Disable text selection | `selectable: false` |
 | Customize images | Use `imageBuilder` to render images and `onTapImage` to replace the default zoomable preview. |
-| Build a table of contents | Read `document.headings` in `onDocument` for each heading’s title, level and ID. |
+| Build a table of contents | Read `document.headings` in `onDocument` and call `scrollToAnchor(heading.id)` on the `MarkdownController` passed to `controller`. |
+| Display a long read-only page | Set `scrollable: true, selectable: false` in a bounded-height view to build content as you scroll. |
+| Preview edits | Set `previewDebounce: Duration(milliseconds: 150)` to combine successive edits and keep the previous preview visible while waiting. |
 | Embed a player or attachment | Insert `<div data-media-id="audio-001"></div>` and use `mediaBuilder` to return a widget for media the user can access. |
