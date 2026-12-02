@@ -7,6 +7,8 @@ import 'package:markdown/markdown.dart' as md;
 
 import 'policy.dart';
 
+part 'plain_text.dart';
+
 /// Input syntax. HTML input goes directly through the HTML filter.
 enum MarkdownFormat { markdown, html }
 
@@ -74,8 +76,9 @@ class MarkdownDocument {
   /// HTML representation of the document tree.
   String get html => nodes.map((n) => n.toHtml()).join();
 
-  /// Text content of the top-level nodes, separated by newlines.
-  String get plainText => nodes.map((n) => n.textContent).join('\n');
+  /// Readable text with block and row breaks, tab-separated cells, image
+  /// alternatives and the original whitespace inside code.
+  String get plainText => _DocumentText.read(nodes);
 }
 
 /// Bounded LRU cache, scoped to a single policy (including origin). Applications
@@ -93,6 +96,7 @@ class MarkdownParser {
   final int maxCacheEntries;
   final int maxCacheCharacters;
   final _cache = <(MarkdownFormat, String), MarkdownDocument>{};
+  final _pending = <(MarkdownFormat, String), Future<MarkdownDocument>>{};
   int _cachedCharacters = 0;
   int _cacheGeneration = 0;
   int get cachedDocumentCount => _cache.length;
@@ -101,6 +105,7 @@ class MarkdownParser {
   void clearCache() {
     _cacheGeneration++;
     _cache.clear();
+    _pending.clear();
     _cachedCharacters = 0;
   }
 
@@ -145,13 +150,20 @@ class MarkdownParser {
   Future<MarkdownDocument> parseAsync(
     String source, {
     MarkdownFormat format = MarkdownFormat.markdown,
-  }) async {
+  }) {
     final cached = _cached(source, format);
-    if (cached != null) return cached;
-    final generation = _cacheGeneration;
-    final result = await compute(_parse, (source, format, policy));
-    if (generation != _cacheGeneration) return result;
-    return _remember(source, format, result);
+    if (cached != null) return Future.value(cached);
+    final key = (format, source);
+    return _pending.putIfAbsent(key, () async {
+      final generation = _cacheGeneration;
+      try {
+        final result = await compute(_parse, (source, format, policy));
+        if (generation != _cacheGeneration) return result;
+        return _remember(source, format, result);
+      } finally {
+        if (generation == _cacheGeneration) _pending.remove(key);
+      }
+    });
   }
 }
 
@@ -165,8 +177,33 @@ MarkdownDocument _parse((String, MarkdownFormat, MarkdownPolicy) input) {
       : md.markdownToHtml(
           source.replaceAll('\u0000', ''),
           extensionSet: md.ExtensionSet.gitHubFlavored,
+          inlineSyntaxes: _gfmFixes,
         );
   return _DocumentBuilder(policy).build(html.parseFragment(markup));
+}
+
+final _gfmFixes = <md.InlineSyntax>[
+  md.TextSyntax(r'~{3,}', startCharacter: 0x7e),
+  _ProtocolEmailSyntax(),
+];
+
+// GFM treats a protocol-prefixed address as one link, including an optional
+// XMPP resource. MarkdownPolicy still decides whether its URI is actionable.
+class _ProtocolEmailSyntax extends md.InlineSyntax {
+  static const _address =
+      r'[-_.+a-z0-9]+@(?:[-_a-z0-9]+\.)+[-_a-z0-9]*[a-z0-9](?![-_a-z0-9])';
+  _ProtocolEmailSyntax()
+    : super(
+        '(?:mailto:$_address|xmpp:$_address(?:/[a-z0-9@.]+)?)',
+        caseSensitive: false,
+      );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final uri = match[0]!;
+    parser.addNode(md.Element.text('a', uri)..attributes['href'] = uri);
+    return true;
+  }
 }
 
 class _DocumentBuilder {
@@ -177,6 +214,7 @@ class _DocumentBuilder {
   final ids = <String>{};
   final _nextSuffix = <String, int>{};
   static final _validMediaId = RegExp(r'^[A-Za-z0-9_-]{8,80}$');
+  static final _languageTag = RegExp(r'^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$');
   static const allowed = {
     'p',
     'br',
@@ -201,6 +239,7 @@ class _DocumentBuilder {
     'h5',
     'h6',
     'table',
+    'caption',
     'thead',
     'tbody',
     'tfoot',
@@ -275,6 +314,16 @@ class _DocumentBuilder {
       }
       if (tag == 'input' && node.attributes['type'] != 'checkbox') continue;
       final attrs = <String, String>{};
+      final language = node.attributes['lang'];
+      if (language != null &&
+          language.length <= 80 &&
+          _languageTag.hasMatch(language)) {
+        attrs['lang'] = language;
+      }
+      final direction = node.attributes['dir'];
+      if (direction == 'rtl' || direction == 'ltr' || direction == 'auto') {
+        attrs['dir'] = direction!;
+      }
       for (final attr in ['title', 'alt']) {
         if (node.attributes[attr] != null) attrs[attr] = node.attributes[attr]!;
       }
@@ -291,6 +340,14 @@ class _DocumentBuilder {
           image: tag == 'img',
         );
         if (url != null) attrs[key] = url.toString();
+      }
+      if (tag == 'img') {
+        for (final dimension in ['width', 'height']) {
+          final size = int.tryParse(node.attributes[dimension] ?? '');
+          if (size != null && size > 0 && size <= 65535) {
+            attrs[dimension] = '$size';
+          }
+        }
       }
       if (tag == 'code' || tag == 'pre') {
         final language = RegExp(

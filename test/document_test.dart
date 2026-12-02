@@ -10,6 +10,72 @@ Iterable<MarkdownNode> walk(List<MarkdownNode> nodes) sync* {
 
 void main() {
   test(
+    'concurrent readers share a parse until the parser cache is cleared',
+    () async {
+      final parser = MarkdownParser();
+      final first = parser.parseAsync('# One');
+      expect(parser.parseAsync('# One'), same(first));
+      parser.clearCache();
+      final next = parser.parseAsync('# One');
+      expect(next, isNot(same(first)));
+      await first;
+      final result = await next;
+      expect(parser.parse('# One'), same(result));
+    },
+  );
+  test('plain text follows reading order and keeps code whitespace', () {
+    final parser = MarkdownParser();
+    MarkdownDocument html(String source) =>
+        parser.parse(source, format: MarkdownFormat.html);
+    expect(parser.parse('Alpha\n\nBeta').plainText, 'Alpha\nBeta');
+    expect(
+      html(
+        '<ul><li>Alpha<ul><li>Nested</li></ul></li><li>Beta</li></ul>',
+      ).plainText,
+      'Alpha\nNested\nBeta',
+    );
+    expect(
+      html(
+        '<p>  First <b> bold</b>   word <br> line&nbsp;two </p>'
+        '<table><caption>Prices</caption><tr><th>A</th><th>B</th></tr>'
+        '<tr><td></td><td>3</td></tr></table>'
+        '<p><img src="https://example.org/a.svg" alt="Cover"></p>'
+        '<pre><code>  x\n\n</code></pre><p>End</p>',
+      ).plainText,
+      'First bold word\nline\u00a0two\nPrices\nA\tB\n\t3\nCover\n  x\n\nEnd',
+    );
+    expect(
+      html('<pre><code>\n  x\t\n\n</code></pre>').plainText,
+      '\n  x\t\n\n',
+    );
+  });
+
+  test(
+    'GFM literal tilde runs and protocol autolinks follow their delimiters',
+    () {
+      final parser = MarkdownParser();
+      final doc = parser.parse(
+        'This is ~~~literal~~~ and ~~struck~~.\n\n'
+        'mailto:a.b-c_d@a.b. xmpp:foo@bar.baz/txt@bin.com/more',
+      );
+      expect(doc.html, contains('~~~literal~~~ and <del>struck</del>'));
+      expect(
+        doc.html,
+        contains('<a href="mailto:a.b-c_d@a.b">mailto:a.b-c_d@a.b</a>.'),
+      );
+      expect(doc.html, contains('<a>xmpp:foo@bar.baz/txt@bin.com</a>/more'));
+      expect(parser.parse('mailto:a@b.co-').html, isNot(contains('href=')));
+      expect(
+        parser.parse('~~~dart\n~~~literal~~~\n~~~').plainText,
+        '~~~literal~~~\n',
+      );
+      expect(
+        parser.parse('\x60mailto:a@b.co\x60').html,
+        contains('<code>mailto:a@b.co</code>'),
+      );
+    },
+  );
+  test(
     'GFM lists, tasks, tables, autolinks, strike and inline HTML share a tree',
     () {
       final doc = MarkdownParser().parse('''# Hello 中文
