@@ -2,13 +2,19 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show Selectable, SelectedContent;
 // The Material library is bundled with Flutter on the supported 3.35 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'document.dart';
 import 'highlighter.dart';
+
+part 'selection.dart';
+part 'navigation.dart';
 
 /// Handles a link accepted by the parser's URL policy.
 typedef MarkdownLinkCallback = FutureOr<void> Function(Uri uri);
@@ -27,10 +33,19 @@ typedef MarkdownElementBuilder =
 
 /// Source URI, alternative text and title for an image in the document.
 class MarkdownImage {
-  const MarkdownImage({required this.uri, this.alt = '', this.title = ''});
+  const MarkdownImage({
+    required this.uri,
+    this.alt = '',
+    this.title = '',
+    this.width,
+    this.height,
+  });
   final Uri uri;
   final String alt;
   final String title;
+
+  /// Explicit HTML dimensions in logical pixels, when available.
+  final int? width, height;
 }
 
 /// Labels are injectable. Built-ins follow Flutter's locale, never content
@@ -89,6 +104,7 @@ class Markdown extends StatefulWidget {
     this.selectable = true,
     this.scrollable = false,
     this.scrollController,
+    this.controller,
     this.padding = EdgeInsets.zero,
     this.onTapLink,
     this.onTapImage,
@@ -100,6 +116,7 @@ class Markdown extends StatefulWidget {
     this.onError,
     this.errorBuilder,
     this.asyncThreshold = 32000,
+    this.previewDebounce = Duration.zero,
   });
 
   final String data;
@@ -109,6 +126,9 @@ class Markdown extends StatefulWidget {
   final MarkdownLabels? labels;
   final bool selectable, scrollable;
   final ScrollController? scrollController;
+
+  /// Navigate to heading IDs from [onDocument] or explicit HTML anchor IDs.
+  final MarkdownController? controller;
   final EdgeInsetsGeometry padding;
   final MarkdownLinkCallback? onTapLink;
   final ValueChanged<MarkdownImage>? onTapImage;
@@ -128,6 +148,11 @@ class Markdown extends StatefulWidget {
   /// Minimum source length in UTF-16 code units for asynchronous parsing.
   final int asyncThreshold;
 
+  /// Delay between edits in a live preview. With a nonzero delay the last
+  /// rendered document stays visible until the new text has been parsed.
+  /// Changing the parser or format always starts a fresh document immediately.
+  final Duration previewDebounce;
+
   @override
   State<Markdown> createState() => _MarkdownState();
 }
@@ -136,56 +161,104 @@ class _MarkdownState extends State<Markdown> {
   MarkdownDocument? _document;
   Object? _error;
   int _generation = 0;
-  final _anchors = <String, GlobalKey>{};
+  Timer? _previewTimer;
+  Future<MarkdownDocument>? _runningParse;
+  int? _queuedPreview;
+  final _anchors = _DocumentAnchors();
+  List<List<MarkdownNode>>? _sections;
+  bool _layoutAll = false;
   MarkdownParser get parser => widget.parser ?? MarkdownParser.shared;
 
   @override
   void initState() {
     super.initState();
+    widget.controller?._attach(this);
     _load();
   }
 
   @override
   void didUpdateWidget(Markdown oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
+    }
     if (oldWidget.data != widget.data ||
         oldWidget.format != widget.format ||
         oldWidget.parser != widget.parser) {
-      _load();
+      _load(
+        edit:
+            oldWidget.format == widget.format &&
+            oldWidget.parser == widget.parser,
+      );
+    } else if (_previewTimer?.isActive == true &&
+        oldWidget.previewDebounce != widget.previewDebounce) {
+      _load(edit: true);
     }
   }
 
-  void _load() {
+  @override
+  void dispose() {
+    _previewTimer?.cancel();
+    widget.controller?._detach(this);
+    _anchors.clear();
+    super.dispose();
+  }
+
+  void _load({bool edit = false}) {
+    _previewTimer?.cancel();
+    _queuedPreview = null;
     final generation = ++_generation;
+    if (edit && widget.previewDebounce > Duration.zero) {
+      _previewTimer = Timer(
+        widget.previewDebounce,
+        () => _parse(generation, deferred: true),
+      );
+      return;
+    }
     _document = null;
+    _runningParse = null;
+    _sections = null;
+    _layoutAll = false;
     _error = null;
     _anchors.clear();
+    _parse(generation);
+  }
+
+  void _accept(MarkdownDocument doc) {
+    _anchors.clear();
+    _sections = null;
+    _layoutAll = false;
+    _document = doc;
+    _error = null;
+  }
+
+  void _parse(int generation, {bool deferred = false}) {
     if (widget.data.length >= widget.asyncThreshold) {
-      parser
-          .parseAsync(widget.data, format: widget.format)
-          .then(
-            (doc) {
-              if (!mounted || generation != _generation) return;
-              setState(() => _document = doc);
-              widget.onDocument?.call(doc);
-            },
-            onError: (Object error, StackTrace stack) {
-              if (!mounted || generation != _generation) return;
-              setState(() => _error = error);
-              widget.onError?.call(error, stack);
-            },
-          );
+      if (deferred && _runningParse != null) {
+        _queuedPreview = generation;
+      } else {
+        _readAsync(generation);
+      }
     } else {
       try {
-        _document = parser.parse(widget.data, format: widget.format);
-        final doc = _document!;
+        final doc = parser.parse(widget.data, format: widget.format);
+        if (deferred) {
+          setState(() => _accept(doc));
+        } else {
+          _accept(doc);
+        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && generation == _generation) {
             widget.onDocument?.call(doc);
           }
         });
       } catch (error, stack) {
-        _error = error;
+        if (deferred) {
+          setState(() => _error = error);
+        } else {
+          _error = error;
+        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && generation == _generation) {
             widget.onError?.call(error, stack);
@@ -193,6 +266,35 @@ class _MarkdownState extends State<Markdown> {
         });
       }
     }
+  }
+
+  Future<void> _readAsync(int generation) async {
+    final pending = Future<MarkdownDocument>.sync(
+      () => parser.parseAsync(widget.data, format: widget.format),
+    );
+    _runningParse = pending;
+    late final MarkdownDocument doc;
+    try {
+      doc = await pending;
+    } catch (error, stack) {
+      if (mounted && generation == _generation) {
+        setState(() => _error = error);
+        widget.onError?.call(error, stack);
+      }
+      return;
+    } finally {
+      if (mounted && identical(_runningParse, pending)) {
+        _runningParse = null;
+        final queued = _queuedPreview;
+        _queuedPreview = null;
+        if (queued != null && queued == _generation) {
+          _parse(queued, deferred: true);
+        }
+      }
+    }
+    if (!mounted || generation != _generation) return;
+    setState(() => _accept(doc));
+    widget.onDocument?.call(doc);
   }
 
   Future<void> _link(Uri uri) async {
@@ -205,15 +307,8 @@ class _MarkdownState extends State<Markdown> {
       } on FormatException {
         return;
       }
-      final anchor = _anchors[id]?.currentContext;
-      if (anchor != null) {
-        await Scrollable.ensureVisible(
-          anchor,
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 250),
-          alignment: .08,
-        );
+      final document = _document;
+      if (await _scrollToAnchor(id) || !mounted || document != _document) {
         return;
       }
     }
@@ -224,8 +319,38 @@ class _MarkdownState extends State<Markdown> {
     }
   }
 
+  Future<bool> _scrollToAnchor(String id) async {
+    final document = _document;
+    if (document == null || _error != null) return false;
+    var target = _anchors.keys[id]?.currentContext;
+    if (target == null) {
+      final folds = _anchors.enclosingDetails(document.nodes, id);
+      if (folds == null) return false;
+      // An unmounted, variable-height target has no reliable pixel offset.
+      // Lay it out before measuring, including any enclosing closed sections.
+      setState(() {
+        if (widget.scrollable && !widget.selectable) _layoutAll = true;
+        for (final fold in folds) {
+          _anchors.detailsFor(fold).reveal();
+        }
+      });
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || document != _document) return false;
+      target = _anchors.keys[id]?.currentContext;
+    }
+    if (target == null || !target.mounted) return false;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 250);
+    await Scrollable.ensureVisible(target, duration: duration, alignment: .08);
+    return mounted && document == _document;
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      _MarkdownHost(child: Builder(builder: _buildDocument));
+
+  Widget _buildDocument(BuildContext context) {
     final labels =
         widget.labels ??
         (Localizations.localeOf(context).languageCode == 'zh'
@@ -243,36 +368,110 @@ class _MarkdownState extends State<Markdown> {
         ),
       );
     }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.hasBoundedWidth
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
-        final renderer = _Renderer(
-          context,
-          widget,
-          labels,
-          _link,
-          _anchors,
-          (width -
-                  widget.padding.resolve(Directionality.of(context)).horizontal)
-              .clamp(0, double.infinity),
-        );
-        Widget body = Padding(
-          padding: widget.padding,
-          child: renderer.flow(_document!.nodes),
-        );
-        if (widget.scrollable) {
-          body = SingleChildScrollView(
-            controller: widget.scrollController,
-            child: body,
+    // Give intrinsically sized parents (such as AlertDialog) a preferred
+    // width. Actual layout still follows the constraints of the host.
+    return SizedBox(
+      width: MediaQuery.sizeOf(context).width,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.hasBoundedWidth
+              ? constraints.maxWidth
+              : MediaQuery.sizeOf(context).width;
+          final renderer = _Renderer(
+            context,
+            widget,
+            labels,
+            _link,
+            _anchors,
+            (width -
+                    widget.padding
+                        .resolve(Directionality.of(context))
+                        .horizontal)
+                .clamp(0, double.infinity),
           );
-        }
-        if (widget.selectable) body = SelectionArea(child: body);
-        return SizedBox(width: width, child: body);
-      },
+          if (widget.scrollable &&
+              !widget.selectable &&
+              !_layoutAll &&
+              constraints.hasBoundedHeight &&
+              _document!.nodes.length >= 64) {
+            final sections = _sections ??= renderer
+                .sections(_document!.nodes)
+                .toList();
+            if (sections.length >= 64) {
+              return ListView.builder(
+                controller: widget.scrollController,
+                padding: widget.padding,
+                itemCount: sections.length,
+                itemBuilder: (_, index) {
+                  final item = renderer.section(sections[index]);
+                  if (item == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: EdgeInsets.only(
+                      top: index == 0 ? 0 : widget.style.blockSpacing,
+                    ),
+                    child: item,
+                  );
+                },
+              );
+            }
+          }
+          Widget body = Padding(
+            padding: widget.padding,
+            child: renderer.flow(_document!.nodes),
+          );
+          if (widget.scrollable) {
+            body = SingleChildScrollView(
+              controller: widget.scrollController,
+              child: body,
+            );
+          }
+          if (widget.selectable) body = SelectionArea(child: body);
+          return SizedBox(width: width, child: body);
+        },
+      ),
     );
   }
+}
+
+class _MarkdownHost extends StatelessWidget {
+  const _MarkdownHost({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget result = child;
+    if (Material.maybeOf(context) == null) {
+      result = Material(type: MaterialType.transparency, child: result);
+    }
+    if (Localizations.of<MaterialLocalizations>(
+          context,
+          MaterialLocalizations,
+        ) ==
+        null) {
+      result = Localizations.override(
+        context: context,
+        delegates: const [
+          // Bundled with flutter_localizations on the supported Flutter 3.35 SDK.
+          // ignore: deprecated_member_use
+          GlobalMaterialLocalizations.delegate,
+          _MaterialFallback(),
+        ],
+        child: result,
+      );
+    }
+    return result;
+  }
+}
+
+class _MaterialFallback extends LocalizationsDelegate<MaterialLocalizations> {
+  const _MaterialFallback();
+  @override
+  bool isSupported(Locale locale) => true;
+  @override
+  Future<MaterialLocalizations> load(Locale locale) =>
+      DefaultMaterialLocalizations.load(locale);
+  @override
+  bool shouldReload(_MaterialFallback old) => false;
 }
 
 class _Renderer {
@@ -288,14 +487,49 @@ class _Renderer {
   final Markdown options;
   final MarkdownLabels labels;
   final MarkdownLinkCallback link;
-  final Map<String, GlobalKey> anchors;
+  final _DocumentAnchors anchors;
   final double width;
   _Renderer withWidth(double value) =>
       _Renderer(context, options, labels, link, anchors, value);
+  Widget group(
+    Widget child, {
+    String separator = '',
+    (int, int)? cell,
+    (int, int)? gridSize,
+  }) => options.selectable
+      ? _SelectionGroup(
+          child,
+          separator: separator,
+          cell: cell,
+          gridSize: gridSize,
+        )
+      : child;
   ThemeData get theme => Theme.of(context);
   TextStyle get textStyle => (theme.textTheme.bodyMedium ?? const TextStyle())
       .merge(options.style.textStyle)
       .copyWith(height: options.style.textStyle?.height ?? 1.6);
+  TextStyle languageStyle(MarkdownNode node, TextStyle style) {
+    final tag = node.attributes['lang'];
+    if (tag == null) return style;
+    final parts = tag.split('-');
+    var index = 1;
+    final script = index < parts.length && parts[index].length == 4
+        ? parts[index++]
+        : null;
+    final country =
+        index < parts.length &&
+            (parts[index].length == 2 || parts[index].length == 3)
+        ? parts[index]
+        : null;
+    return style.copyWith(
+      locale: Locale.fromSubtags(
+        languageCode: parts.first,
+        scriptCode: script,
+        countryCode: country,
+      ),
+    );
+  }
+
   static const blocks = {
     'p',
     'hr',
@@ -328,41 +562,54 @@ class _Renderer {
         node.children.any(_hasInlineContent);
   }
 
+  Iterable<List<MarkdownNode>> sections(
+    List<MarkdownNode> nodes, {
+    MarkdownNode? listMarker,
+  }) sync* {
+    var inline = <MarkdownNode>[];
+    for (final node in nodes) {
+      if (node == listMarker) continue;
+      if (blocks.contains(node.tag)) {
+        if (inline.any(_hasInlineContent)) yield inline;
+        inline = [];
+        yield [node];
+      } else {
+        inline.add(node);
+      }
+    }
+    if (inline.any(_hasInlineContent)) yield inline;
+  }
+
+  Widget? section(
+    List<MarkdownNode> nodes, {
+    TextStyle? style,
+    MarkdownNode? listMarker,
+  }) => blocks.contains(nodes.first.tag)
+      ? block(nodes.first, style: style, listMarker: listMarker)
+      : paragraph(nodes, style: style);
+
   Widget? flow(
     List<MarkdownNode> nodes, {
     TextStyle? style,
     bool compact = false,
     MarkdownNode? listMarker,
   }) {
-    final children = <Widget>[];
-    var inline = <MarkdownNode>[];
-    void flush() {
-      if (inline.any(_hasInlineContent)) {
-        children.add(paragraph(inline, style: style));
-      }
-      inline = [];
-    }
-
-    for (final node in nodes) {
-      if (node == listMarker) continue;
-      if (blocks.contains(node.tag)) {
-        flush();
-        final child = block(node, style: style, listMarker: listMarker);
-        if (child != null) children.add(child);
-      } else {
-        inline.add(node);
-      }
-    }
-    flush();
+    final children = [
+      for (final run in sections(nodes, listMarker: listMarker))
+        ?section(run, style: style, listMarker: listMarker),
+    ];
     if (children.isEmpty) return null;
     if (children.length == 1) return children.single;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      spacing: compact
-          ? math.min(4, options.style.blockSpacing)
-          : options.style.blockSpacing,
-      children: children,
+    return group(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: compact
+            ? math.min(4, options.style.blockSpacing)
+            : options.style.blockSpacing,
+        children: children,
+      ),
+      separator: '\n',
     );
   }
 
@@ -371,7 +618,7 @@ class _Renderer {
 
   GlobalKey? anchorKey(MarkdownNode node) {
     final id = node.attributes['id'];
-    return id == null ? null : anchors.putIfAbsent(id, GlobalKey.new);
+    return id == null ? null : anchors.keys.putIfAbsent(id, GlobalKey.new);
   }
 
   Widget? block(
@@ -379,11 +626,23 @@ class _Renderer {
     TextStyle? style,
     MarkdownNode? listMarker,
   }) {
-    final child =
+    if (node.attributes.containsKey('lang')) {
+      style = languageStyle(node, style ?? textStyle);
+    }
+    var child =
         options.elementBuilder?.call(context, node) ??
         (node.tag == 'p'
             ? flow(node.children, style: style, listMarker: listMarker)
             : defaultBlock(node, style: style));
+    final direction = node.attributes['dir'];
+    if (child != null && (direction == 'rtl' || direction == 'ltr')) {
+      child = Directionality(
+        textDirection: direction == 'rtl'
+            ? TextDirection.rtl
+            : TextDirection.ltr,
+        child: child,
+      );
+    }
     final key = anchorKey(node);
     return key == null
         ? child
@@ -396,6 +655,7 @@ class _Renderer {
       final level = int.parse(node.tag[1]);
       return Semantics(
         header: true,
+        headingLevel: level,
         child: paragraph(
           node.children,
           style: effective.copyWith(
@@ -452,24 +712,29 @@ class _Renderer {
       case 'table':
         return table(node, effective);
       case 'details':
+        final details = anchors.detailsFor(node);
         final summary = node.children
             .where((n) => n.tag == 'summary')
             .firstOrNull;
-        return ExpansionTile(
-          key: ValueKey(node),
-          initiallyExpanded: node.attributes.containsKey('open'),
-          tilePadding: EdgeInsets.zero,
-          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-          title: paragraph(
-            summary?.children ?? [MarkdownNode(tag: '#text', text: '…')],
-            style: effective,
-          ),
-          children: [
-            ?flow(
-              node.children.where((n) => n != summary).toList(),
+        return group(
+          ExpansionTile(
+            key: details.key,
+            initiallyExpanded: details.expanded,
+            onExpansionChanged: (expanded) => details.expanded = expanded,
+            tilePadding: EdgeInsets.zero,
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            title: paragraph(
+              summary?.children ?? [MarkdownNode(tag: '#text', text: '…')],
               style: effective,
             ),
-          ],
+            children: [
+              ?flow(
+                node.children.where((n) => n != summary).toList(),
+                style: effective,
+              ),
+            ],
+          ),
+          separator: '\n',
         );
       case 'dt':
         return paragraph(
@@ -553,51 +818,73 @@ class _Renderer {
                   height: fontSize * (style.height ?? 1),
                   child: Center(child: checkbox(task, markerWidth)),
                 );
-          return Row(
-            key: anchorKey(item),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: gutter,
-                child: Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 6),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: AlignmentDirectional.topEnd,
-                    child: marker,
+          return group(
+            Row(
+              key: anchorKey(item),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: gutter,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.topEnd,
+                      child: marker,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                child:
-                    flow(
-                      item.children,
-                      style: style,
-                      compact: true,
-                      listMarker: task,
-                    ) ??
-                    const SizedBox.shrink(),
-              ),
-            ],
+                Expanded(
+                  child:
+                      flow(
+                        item.children,
+                        style: style,
+                        compact: true,
+                        listMarker: task,
+                      ) ??
+                      const SizedBox.shrink(),
+                ),
+              ],
+            ),
+            separator: ' ',
           );
         }
 
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: math.min(4, options.style.blockSpacing),
-          children: [for (var i = 0; i < items.length; i++) itemRow(i)],
+        return group(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: math.min(4, options.style.blockSpacing),
+            children: [for (var i = 0; i < items.length; i++) itemRow(i)],
+          ),
+          separator: '\n',
         );
       },
     );
   }
 
   Widget? table(MarkdownNode node, TextStyle style) {
+    final caption = node.children.where((n) => n.tag == 'caption').firstOrNull;
+    final title = caption == null ? null : block(caption, style: style);
+    final grid = _tableGrid(node, style);
+    if (title == null) return grid;
+    if (grid == null) return title;
+    return group(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: math.min(6, options.style.blockSpacing),
+        children: [title, grid],
+      ),
+      separator: '\n',
+    );
+  }
+
+  Widget? _tableGrid(MarkdownNode node, TextStyle style) {
     final rows = <MarkdownNode>[];
     void visit(MarkdownNode n) {
       if (n.tag == 'tr') {
         rows.add(n);
-      } else {
+      } else if (const {'table', 'thead', 'tbody', 'tfoot'}.contains(n.tag)) {
         for (final child in n.children) {
           visit(child);
         }
@@ -630,23 +917,26 @@ class _Renderer {
             ),
       ], style: style);
     }
-    final grid = Table(
-      border: TableBorder.all(color: theme.colorScheme.outlineVariant),
-      defaultVerticalAlignment: TableCellVerticalAlignment.top,
-      children: [
-        for (var r = 0; r < cells.length; r++)
-          TableRow(
-            decoration: BoxDecoration(
-              color: r.isEven ? theme.colorScheme.surfaceContainerLow : null,
+    final grid = group(
+      Table(
+        border: TableBorder.all(color: theme.colorScheme.outlineVariant),
+        defaultVerticalAlignment: TableCellVerticalAlignment.top,
+        children: [
+          for (var r = 0; r < cells.length; r++)
+            TableRow(
+              decoration: BoxDecoration(
+                color: r.isEven ? theme.colorScheme.surfaceContainerLow : null,
+              ),
+              children: [
+                for (var c = 0; c < columns; c++)
+                  c < cells[r].length
+                      ? group(tableCell(cells[r][c], style), cell: (r, c))
+                      : const SizedBox.shrink(),
+              ],
             ),
-            children: [
-              for (var c = 0; c < columns; c++)
-                c < cells[r].length
-                    ? tableCell(cells[r][c], style)
-                    : const SizedBox.shrink(),
-            ],
-          ),
-      ],
+        ],
+      ),
+      gridSize: (cells.length, columns),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -705,6 +995,8 @@ class _Renderer {
       uri: uri,
       alt: alt,
       title: node.attributes['title'] ?? '',
+      width: int.tryParse(node.attributes['width'] ?? ''),
+      height: int.tryParse(node.attributes['height'] ?? ''),
     );
     final child =
         options.imageBuilder?.call(context, image) ?? _networkImage(image);
@@ -723,31 +1015,36 @@ class _Renderer {
           }
           showDialog<void>(
             context: context,
-            builder: (dialogContext) => Dialog(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: InteractiveViewer(
-                      minScale: .5,
-                      maxScale: 5,
-                      child: Center(
-                        child:
-                            options.imageBuilder?.call(dialogContext, image) ??
-                            _networkImage(image),
+            builder: (dialogContext) => _MarkdownHost(
+              child: Dialog(
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: InteractiveViewer(
+                        minScale: .5,
+                        maxScale: 5,
+                        child: Center(
+                          child:
+                              options.imageBuilder?.call(
+                                dialogContext,
+                                image,
+                              ) ??
+                              _networkImage(image, preview: true),
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned.directional(
-                    textDirection: Directionality.of(dialogContext),
-                    end: 8,
-                    top: 8,
-                    child: IconButton(
-                      tooltip: labels.close,
-                      onPressed: () => Navigator.pop(dialogContext),
-                      icon: const Icon(Icons.close),
+                    Positioned.directional(
+                      textDirection: Directionality.of(dialogContext),
+                      end: 8,
+                      top: 8,
+                      child: IconButton(
+                        tooltip: labels.close,
+                        onPressed: () => Navigator.pop(dialogContext),
+                        icon: const Icon(Icons.close),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -766,23 +1063,45 @@ class _Renderer {
     );
   }
 
-  Widget _networkImage(MarkdownImage image) => Image.network(
-    image.uri.toString(),
-    fit: BoxFit.contain,
-    semanticLabel: image.alt,
-    cacheWidth: 1600,
-    errorBuilder: (_, _, _) => _Unavailable(
-      label: labels.imageUnavailable,
+  Widget _networkImage(MarkdownImage image, {bool preview = false}) {
+    Widget unavailable() => _Unavailable(
+      label: image.alt.isEmpty ? labels.imageUnavailable : image.alt,
       icon: Icons.broken_image_outlined,
-    ),
-    loadingBuilder: (_, child, progress) => progress == null
-        ? child
-        : const SizedBox(
-            width: 160,
-            height: 90,
-            child: Center(child: CircularProgressIndicator()),
-          ),
-  );
+    );
+    final displayWidth = preview ? null : image.width?.toDouble();
+    final displayHeight = preview ? null : image.height?.toDouble();
+    if (image.uri.path.toLowerCase().endsWith('.svg')) {
+      return SvgPicture.network(
+        image.uri.toString(),
+        width: displayWidth,
+        height: displayHeight,
+        semanticsLabel: image.alt,
+        errorBuilder: (_, _, _) => unavailable(),
+      );
+    }
+    return Image.network(
+      image.uri.toString(),
+      width: displayWidth,
+      height: displayHeight,
+      fit: BoxFit.contain,
+      semanticLabel: image.alt,
+      cacheWidth:
+          ((preview
+                      ? MediaQuery.sizeOf(context).width
+                      : math.min(width, displayWidth ?? width)) *
+                  MediaQuery.devicePixelRatioOf(context))
+              .ceil()
+              .clamp(1, 4096),
+      errorBuilder: (_, _, _) => unavailable(),
+      loadingBuilder: (_, child, progress) => progress == null
+          ? child
+          : const SizedBox(
+              width: 160,
+              height: 90,
+              child: Center(child: CircularProgressIndicator()),
+            ),
+    );
+  }
 }
 
 class _Paragraph extends StatefulWidget {
@@ -800,33 +1119,74 @@ class _Paragraph extends StatefulWidget {
 
 class _ParagraphState extends State<_Paragraph> {
   static final _whitespace = RegExp(r'[\t\n\f\r ]+');
-  final _recognizers = <TapGestureRecognizer>[];
-
-  void _clear() {
-    for (final r in _recognizers) {
-      r.dispose();
-    }
-    _recognizers.clear();
-  }
+  final _recognizers = <MarkdownNode, TapGestureRecognizer>{};
+  final _links = <MarkdownNode, Uri>{};
+  MarkdownNode? _focused;
+  bool _hasInlineWidgets = false;
 
   @override
   void dispose() {
-    _clear();
+    for (final tap in _recognizers.values) {
+      tap.dispose();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      _clear();
+      _links.clear();
+      _hasInlineWidgets = false;
       final r = widget.renderer.withWidth(
         constraints.hasBoundedWidth
             ? constraints.maxWidth
             : widget.renderer.width,
       );
-      return Text.rich(
+      final text = Text.rich(
         TextSpan(children: _spans(r, widget.nodes, widget.style)),
         style: widget.style,
+      );
+      _recognizers.removeWhere((node, tap) {
+        if (_links.containsKey(node)) return false;
+        tap.dispose();
+        return true;
+      });
+      final paragraph = _hasInlineWidgets ? r.group(text) : text;
+      if (_links.isEmpty) return paragraph;
+      // Keep inline text in a single paragraph for wrapping and selection.
+      // The focus targets have no paint or hit area of their own.
+      return FocusTraversalGroup(
+        policy: WidgetOrderTraversalPolicy(),
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            paragraph,
+            for (final link in _links.entries)
+              if (link.key.textContent.trim().isNotEmpty)
+                Positioned.fill(
+                  key: ObjectKey(link.key),
+                  child: Focus(
+                    includeSemantics: false,
+                    onFocusChange: (focused) {
+                      if (!mounted || (!focused && _focused != link.key)) {
+                        return;
+                      }
+                      setState(() => _focused = focused ? link.key : null);
+                    },
+                    onKeyEvent: (_, event) {
+                      if (event.logicalKey != LogicalKeyboardKey.enter &&
+                          event.logicalKey != LogicalKeyboardKey.numpadEnter &&
+                          event.logicalKey != LogicalKeyboardKey.space) {
+                        return KeyEventResult.ignored;
+                      }
+                      if (event is KeyDownEvent) r.link(link.value);
+                      return KeyEventResult.handled;
+                    },
+                    child: const SizedBox.shrink(),
+                  ),
+                ),
+          ],
+        ),
       );
     },
   );
@@ -849,9 +1209,11 @@ class _ParagraphState extends State<_Paragraph> {
     }
 
     void visit(MarkdownNode n, TextStyle style, TapGestureRecognizer? tap) {
+      style = r.languageStyle(n, style);
       TextSpan text(String value) => TextSpan(
         text: value,
         style: style,
+        locale: style.locale,
         recognizer: tap,
         mouseCursor: tap == null ? null : SystemMouseCursors.click,
       );
@@ -870,6 +1232,7 @@ class _ParagraphState extends State<_Paragraph> {
       }
       final anchor = n.tag == 'input' ? null : r.anchorKey(n);
       if (anchor != null) {
+        _hasInlineWidgets = true;
         result.add(WidgetSpan(child: SizedBox.shrink(key: anchor)));
       }
       switch (n.tag) {
@@ -879,6 +1242,7 @@ class _ParagraphState extends State<_Paragraph> {
           result.add(const TextSpan(text: '\n'));
           return;
         case 'img':
+          _hasInlineWidgets = true;
           write(
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
@@ -887,6 +1251,7 @@ class _ParagraphState extends State<_Paragraph> {
           );
           return;
         case 'input':
+          _hasInlineWidgets = true;
           write(
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
@@ -927,6 +1292,7 @@ class _ParagraphState extends State<_Paragraph> {
           return;
         case 'sub':
         case 'sup':
+          _hasInlineWidgets = true;
           final scriptStyle = style.copyWith(
             fontSize: (style.fontSize ?? 14) * .75,
           );
@@ -946,10 +1312,14 @@ class _ParagraphState extends State<_Paragraph> {
           final uri = (r.options.parser ?? MarkdownParser.shared).policy
               .resolveUrl(n.attributes['href'] ?? '');
           if (uri != null) {
-            tap = TapGestureRecognizer()..onTap = () => r.link(uri);
-            _recognizers.add(tap);
+            _links[n] = uri;
+            tap = _recognizers.putIfAbsent(n, TapGestureRecognizer.new)
+              ..onTap = () => r.link(uri);
             style = style.copyWith(
               color: r.options.style.linkColor ?? r.theme.colorScheme.primary,
+              backgroundColor: _focused == n
+                  ? r.theme.colorScheme.primaryContainer
+                  : null,
               decoration: TextDecoration.combine([
                 if (style.decoration != null) style.decoration!,
                 TextDecoration.underline,
@@ -1053,12 +1423,21 @@ class _CodeBlockState extends State<_CodeBlock> {
       _visibleLines = widget.code.endsWith('\n')
           ? _lineBreak.allMatches(widget.code).length
           : null;
-      _highlight = widget.highlighter(
-        widget.code,
-        widget.language,
-        style,
-        theme.brightness,
-      );
+      try {
+        _highlight = widget.highlighter(
+          widget.code,
+          widget.language,
+          style,
+          theme.brightness,
+        );
+      } catch (error, stack) {
+        _highlight = TextSpan(text: widget.code, style: style);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _highlightKey == key) {
+            widget.onError?.call(error, stack);
+          }
+        });
+      }
     }
     final copy = SizedBox.square(
       dimension: kMinInteractiveDimension,
@@ -1076,14 +1455,16 @@ class _CodeBlockState extends State<_CodeBlock> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.language.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Text(
-                widget.language,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+            SelectionContainer.disabled(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  widget.language,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
