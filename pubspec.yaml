@@ -1,0 +1,28 @@
+name: markdown_all
+description: Render GitHub Flavored Markdown and filtered HTML with Flutter widgets, syntax highlighting, heading anchors and custom media builders.
+version: 1.0.0
+homepage: https://github.com/abandoft/markdown_all
+
+topics:
+  - markdown
+  - gfm
+  - syntax-highlighting
+
+environment:
+  sdk: '>=3.9.2 <4.0.0'
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  markdown: ^7.3.1
+  html: ^0.15.6
+  re_highlight: ^0.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

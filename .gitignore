@@ -1,0 +1,10 @@
+.dart_tool/
+build/
+pubspec.lock
+.flutter-plugins*
+pubspec_overrides.yaml
+.DS_Store
+.idea/
+*.iml
+coverage/
+doc/api/
