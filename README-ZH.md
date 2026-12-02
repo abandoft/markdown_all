@@ -1,4 +1,4 @@
-# markdown_all
+# Markdown All
 
 [English](https://github.com/abandoft/markdown_all) · 中文文档
 
