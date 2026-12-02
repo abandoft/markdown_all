@@ -1,4 +1,4 @@
-# markdown_all
+# Markdown All
 
 English · [中文文档](https://github.com/abandoft/markdown_all/blob/main/README-ZH.md)
 
