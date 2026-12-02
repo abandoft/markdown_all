@@ -53,7 +53,7 @@ class _ShowcaseState extends State<Showcase> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
             child: _preview
-                ? MarkdownAll(
+                ? Markdown(
                     data: _editor.text,
                     scrollable: true,
                     padding: const EdgeInsets.all(24),

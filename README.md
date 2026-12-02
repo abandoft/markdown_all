@@ -16,7 +16,7 @@ void main() => runApp(
   const MaterialApp(
     home: Scaffold(
       body: SafeArea(
-        child: MarkdownAll(
+        child: Markdown(
           data: '# Run the example\n\n```bash\nflutter run\n```',
           scrollable: true,
           padding: EdgeInsets.all(16),
@@ -27,7 +27,7 @@ void main() => runApp(
 );
 ```
 
-Inside a `ListView` or `SingleChildScrollView`, use `MarkdownAll(data: source)` to let the parent handle scrolling.
+Inside a `ListView` or `SingleChildScrollView`, use `Markdown(data: source)` to let the parent handle scrolling.
 
 ## Links and relative paths
 
@@ -42,7 +42,7 @@ final guideParser = MarkdownParser(
   ),
 );
 
-Widget guide(MarkdownLinkCallback openLink) => MarkdownAll(
+Widget guide(MarkdownLinkCallback openLink) => Markdown(
   data: '[Installation guide](install.md)',
   parser: guideParser,
   onTapLink: openLink,

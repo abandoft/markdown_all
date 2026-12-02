@@ -34,10 +34,10 @@ void main() {
     (tester) async {
       final parser = DelayedParser();
       await tester.pumpWidget(
-        host(MarkdownAll(data: 'English', parser: parser, asyncThreshold: 0)),
+        host(Markdown(data: 'English', parser: parser, asyncThreshold: 0)),
       );
       await tester.pumpWidget(
-        host(MarkdownAll(data: '中文', parser: parser, asyncThreshold: 0)),
+        host(Markdown(data: '中文', parser: parser, asyncThreshold: 0)),
       );
       parser.pending['中文']!.complete(MarkdownParser().parse('中文'));
       await tester.pump();
@@ -52,7 +52,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           data:
               '- ![cover](https://example.com/a.png)\n\n|Image|Other|\n|---|---|\n|![cell](https://example.com/b.png)|x|',
           imageBuilder: (_, _) => const SizedBox(
@@ -74,7 +74,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: MarkdownAll(
+          body: Markdown(
             scrollable: true,
             scrollController: controller,
             data:
@@ -106,7 +106,7 @@ void main() {
     (tester) async {
       await tester.pumpWidget(
         host(
-          MarkdownAll(
+          Markdown(
             data:
                 '''# Title
 
@@ -160,7 +160,7 @@ func _ready():
     const code = 'if a < b:\n\tprint("&中文")\n';
     await tester.pumpWidget(
       host(
-        const MarkdownAll(
+        const Markdown(
           data: '```gdscript\n$code```',
           labels: MarkdownLabels.zh(),
         ),
@@ -177,8 +177,8 @@ func _ready():
     'short unlabelled resource snippets use only their actual lines',
     (tester) async {
       const source = '```\ntimer 3\n```';
-      await tester.pumpWidget(host(const MarkdownAll(data: source)));
-      final block = tester.getRect(find.byType(MarkdownAll));
+      await tester.pumpWidget(host(const Markdown(data: source)));
+      final block = tester.getRect(find.byType(Markdown));
       final line = tester.getRect(richText('timer 3\n'));
       expect(block.height, kMinInteractiveDimension);
       expect(line.center.dy, closeTo(block.center.dy, .1));
@@ -188,20 +188,20 @@ func _ready():
       );
 
       await tester.pumpWidget(
-        host(const MarkdownAll(data: '```\nfirst\nsecond\nthird\n```')),
+        host(const Markdown(data: '```\nfirst\nsecond\nthird\n```')),
       );
       final threeLines = tester.getRect(richText('first\nsecond\nthird\n'));
       expect(threeLines.height, closeTo(3 * line.height, 1));
       expect(
-        tester.getSize(find.byType(MarkdownAll)).height,
+        tester.getSize(find.byType(Markdown)).height,
         closeTo(threeLines.height + 16, .1),
       );
 
       await tester.pumpWidget(
-        host(const MarkdownAll(data: '```gdscript\ntimer 3\n```')),
+        host(const Markdown(data: '```gdscript\ntimer 3\n```')),
       );
       expect(find.text('gdscript'), findsOneWidget);
-      expect(tester.getSize(find.byType(MarkdownAll)).height, lessThan(64));
+      expect(tester.getSize(find.byType(Markdown)).height, lessThan(64));
     },
   );
 
@@ -220,7 +220,7 @@ func _ready():
             data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
             child: Directionality(
               textDirection: direction,
-              child: MarkdownAll(key: ValueKey(width), data: '```\n$code\n```'),
+              child: Markdown(key: ValueKey(width), data: '```\n$code\n```'),
             ),
           ),
           width: width,
@@ -272,7 +272,7 @@ func _ready():
     String? highlighted;
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           format: MarkdownFormat.html,
           data: '<pre><code>\n  sample  <br>\nnext\n\n</code></pre>',
           highlighter: (code, _, style, _) {
@@ -285,7 +285,7 @@ func _ready():
     expect(highlighted, source);
     final display = tester.widget<Text>(richText(source));
     final height = tester.getSize(richText(source)).height;
-    await tester.pumpWidget(host(const MarkdownAll(data: '```\nnext\n```')));
+    await tester.pumpWidget(host(const Markdown(data: '```\nnext\n```')));
     expect(height, closeTo(5 * tester.getSize(richText('next\n')).height, 1));
     expect(display.textSpan!.toPlainText(), source);
   });
@@ -297,7 +297,7 @@ func _ready():
       (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
     );
     Future<void> show(String prefix) => tester.pumpWidget(
-      host(MarkdownAll(data: '```\n$prefix ${'long line ' * 10}\n```')),
+      host(Markdown(data: '```\n$prefix ${'long line ' * 10}\n```')),
     );
     await show('first');
     await tester.drag(scroll, const Offset(-180, 0));
@@ -315,7 +315,7 @@ func _ready():
     (tester) async {
       await tester.pumpWidget(
         host(
-          const MarkdownAll(
+          const Markdown(
             format: MarkdownFormat.html,
             data:
                 '<p>  A <b> bold </b> <i> word </i> <br> next&nbsp;line  </p>'
@@ -328,7 +328,7 @@ func _ready():
       final last = tester.getRect(richText('B'));
       expect(last.top - first.bottom, 9);
       expect(
-        tester.getSize(find.byType(MarkdownAll)).height,
+        tester.getSize(find.byType(Markdown)).height,
         closeTo(last.bottom - first.top, .1),
       );
     },
@@ -339,7 +339,7 @@ func _ready():
   ) async {
     await tester.pumpWidget(
       host(
-        const MarkdownAll(
+        const Markdown(
           format: MarkdownFormat.html,
           data:
               '<ul><li><p><input type="checkbox" checked> First</p>'
@@ -368,7 +368,7 @@ func _ready():
   ) async {
     await tester.pumpWidget(
       host(
-        const MarkdownAll(
+        const Markdown(
           format: MarkdownFormat.html,
           data:
               '<blockquote><table><tr><td align="right"><p>First</p><p>Second</p></td>'
@@ -378,7 +378,7 @@ func _ready():
       ),
     );
     final grid = tester.getRect(find.byType(Table));
-    final document = tester.getRect(find.byType(MarkdownAll));
+    final document = tester.getRect(find.byType(Markdown));
     expect(grid.left, greaterThan(document.left));
     expect(grid.right, closeTo(document.right, .1));
     expect(
@@ -393,7 +393,7 @@ func _ready():
 
     await tester.pumpWidget(
       host(
-        const MarkdownAll(data: '|a|b|c|d|\n|---|---|---|---|\n|1|2|3|4|'),
+        const Markdown(data: '|a|b|c|d|\n|---|---|---|---|\n|1|2|3|4|'),
         width: 180,
       ),
     );
@@ -414,10 +414,7 @@ func _ready():
   ) async {
     await tester.pumpWidget(
       host(
-        const MarkdownAll(
-          data: '<p>**literal**</p>',
-          format: MarkdownFormat.html,
-        ),
+        const Markdown(data: '<p>**literal**</p>', format: MarkdownFormat.html),
       ),
     );
     expect(find.text('**literal**', findRichText: true), findsWidgets);
@@ -430,7 +427,7 @@ func _ready():
     Uri? opened;
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           data: '[site](https://example.com)',
           onTapLink: (uri) => opened = uri,
         ),
@@ -444,7 +441,7 @@ func _ready():
     opened = null;
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           data: '<a href="javascript:evil()">site</a>',
           format: MarkdownFormat.html,
           onTapLink: (uri) => opened = uri,
@@ -464,7 +461,7 @@ func _ready():
       final seen = <String>[];
       await tester.pumpWidget(
         host(
-          MarkdownAll(
+          Markdown(
             format: MarkdownFormat.html,
             data:
                 '<div data-media-id="allowed123"></div>'
@@ -488,7 +485,7 @@ func _ready():
   ) async {
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           data: '![Cover](https://example.com/image.png)',
           imageBuilder: (_, image) =>
               SizedBox(width: 180, height: 100, child: Text(image.alt)),
@@ -508,13 +505,13 @@ func _ready():
   ) async {
     const data =
         '<details><summary>More</summary><p>Hidden</p></details>\n\n```json\n{"a": true}\n```';
-    await tester.pumpWidget(host(const MarkdownAll(data: data)));
+    await tester.pumpWidget(host(const Markdown(data: data)));
     expect(find.text('Hidden', findRichText: true), findsNothing);
     await tester.tap(find.text('More', findRichText: true).first);
     await tester.pumpAndSettle();
     expect(find.text('Hidden', findRichText: true), findsWidgets);
     await tester.pumpWidget(
-      host(const MarkdownAll(data: data), brightness: Brightness.dark),
+      host(const Markdown(data: data), brightness: Brightness.dark),
     );
     expect(tester.takeException(), null);
   });
@@ -527,7 +524,7 @@ func _ready():
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: MarkdownAll(
+          body: Markdown(
             scrollable: true,
             scrollController: controller,
             data:
@@ -551,7 +548,7 @@ func _ready():
     Object? failure;
     await tester.pumpWidget(
       host(
-        MarkdownAll(
+        Markdown(
           data: 'too long',
           parser: MarkdownParser(
             policy: const MarkdownPolicy(maxSourceLength: 2),
@@ -577,7 +574,7 @@ func _ready():
               child: SizedBox(
                 width: 260,
                 child: const SingleChildScrollView(
-                  child: MarkdownAll(
+                  child: Markdown(
                     data: '# عنوان\n\n# عنوان\n\n1. مرحبا\n\n```json\n{}\n```',
                   ),
                 ),

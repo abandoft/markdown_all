@@ -78,8 +78,8 @@ class MarkdownStyle {
 /// Embed inside an existing scroll view, or set [scrollable] for a standalone
 /// document. Business navigation, media authorization and playback are injected;
 /// the package never launches URLs, attaches credentials or embeds a WebView.
-class MarkdownAll extends StatefulWidget {
-  const MarkdownAll({
+class Markdown extends StatefulWidget {
+  const Markdown({
     super.key,
     required this.data,
     this.format = MarkdownFormat.markdown,
@@ -129,10 +129,10 @@ class MarkdownAll extends StatefulWidget {
   final int asyncThreshold;
 
   @override
-  State<MarkdownAll> createState() => _MarkdownAllState();
+  State<Markdown> createState() => _MarkdownState();
 }
 
-class _MarkdownAllState extends State<MarkdownAll> {
+class _MarkdownState extends State<Markdown> {
   MarkdownDocument? _document;
   Object? _error;
   int _generation = 0;
@@ -146,7 +146,7 @@ class _MarkdownAllState extends State<MarkdownAll> {
   }
 
   @override
-  void didUpdateWidget(MarkdownAll oldWidget) {
+  void didUpdateWidget(Markdown oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.data != widget.data ||
         oldWidget.format != widget.format ||
@@ -285,7 +285,7 @@ class _Renderer {
     this.width,
   );
   final BuildContext context;
-  final MarkdownAll options;
+  final Markdown options;
   final MarkdownLabels labels;
   final MarkdownLinkCallback link;
   final Map<String, GlobalKey> anchors;

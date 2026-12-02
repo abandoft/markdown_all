@@ -16,7 +16,7 @@ void main() => runApp(
   const MaterialApp(
     home: Scaffold(
       body: SafeArea(
-        child: MarkdownAll(
+        child: Markdown(
           data: '# 运行示例\n\n```bash\nflutter run\n```',
           scrollable: true,
           padding: EdgeInsets.all(16),
@@ -27,7 +27,7 @@ void main() => runApp(
 );
 ```
 
-页面已有 `ListView` 或 `SingleChildScrollView` 时，直接用 `MarkdownAll(data: source)`，由外层负责滚动。
+页面已有 `ListView` 或 `SingleChildScrollView` 时，直接用 `Markdown(data: source)`，由外层负责滚动。
 
 ## 链接和相对路径
 
@@ -42,7 +42,7 @@ final guideParser = MarkdownParser(
   ),
 );
 
-Widget guide(MarkdownLinkCallback openLink) => MarkdownAll(
+Widget guide(MarkdownLinkCallback openLink) => Markdown(
   data: '[安装指南](install.md)',
   parser: guideParser,
   onTapLink: openLink,
