@@ -1,10 +1,17 @@
+# Dart, Flutter and the web example
 .dart_tool/
-build/
+.pub/
+.pub-cache/
+.flutter-plugins
+.flutter-plugins-dependencies
 pubspec.lock
-.flutter-plugins*
-pubspec_overrides.yaml
+build/
+coverage/
+**/doc/api/
+node_modules/
+
+# Local tools
+*.log
 .DS_Store
 .idea/
 *.iml
-coverage/
-doc/api/
